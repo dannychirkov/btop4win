@@ -64,6 +64,8 @@ namespace Config {
 
 		{"show_gpu",			"#* Also show gpu stats in cpu and mem box. Needs Libre Hardware Monitor Report enabled."},
 
+		{"show_all_gpus",		"#* Show all detected GPUs in cpu and mem box (selected_gpu is shown first and in the cpu graph)."},
+
 		{"selected_gpu",		"#* Which GPU to display if multiple is detected."},
 
 		{"gpu_mem_override",	"#* Manually set and override the GPU total memory shown when not correctly detected. Value in MiB. Example: \"gpu_mem_override = 1024\" for 1 GiB."},
@@ -232,6 +234,7 @@ namespace Config {
 		{"check_temp", true},
 		{"enable_ohmr", true},
 		{"show_gpu", true},
+		{"show_all_gpus", true},
 		{"show_coretemp", true},
 		{"background_update", true},
 		{"mem_graphs", true},

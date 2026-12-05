@@ -485,6 +485,9 @@ namespace Cpu {
 	Draw::Meter cpu_meter;
 	Draw::Meter gpu_meter;
 	Draw::Graph gpu_temp;
+	vector<Draw::Meter> extra_gpu_meters;
+	vector<Draw::Graph> extra_gpu_temps;
+	int extra_gpu_rows = 0;
 	vector<Draw::Graph> core_graphs;
 	vector<Draw::Graph> temp_graphs;
 
@@ -495,6 +498,8 @@ namespace Cpu {
 		auto& single_graph = Config::getB("cpu_single_graph");
 		const bool hide_cores = show_temps and (cpu_temp_only or not Config::getB("show_coretemp"));
 		const bool show_gpu = (Config::getB("show_gpu") and has_gpu);
+		const int extra_gpus = (show_gpu ? min((int)cpu.extra_gpu_usage.size(), extra_gpu_rows) : 0);
+		const int gpu_rows = (show_gpu ? 1 + extra_gpus : 0);
 		const int extra_width = (b_column_size > 0 and (hide_cores or not show_temps) ? max(6, 6 * b_column_size) : 0);
 		auto& graph_up_field = Config::getS("cpu_graph_upper");
 		auto& graph_lo_field = (Config::getS("cpu_graph_lower") == "gpu" and not show_gpu ? "total"s : Config::getS("cpu_graph_lower"));
@@ -535,6 +540,9 @@ namespace Cpu {
 			cpu_meter = Draw::Meter{b_width - (show_temps ? 23 - (b_column_size <= 1 and b_columns == 1 ? 6 : 0) : 11), "cpu"};
 			if (show_gpu) {
 				gpu_meter = Draw::Meter{ b_width - 23 - (b_column_size <= 1 and b_columns == 1 ? 6 : 0), "cpu" };
+				extra_gpu_meters.clear();
+				for (int i = 0; i < extra_gpus; i++)
+					extra_gpu_meters.emplace_back(max(1, b_width - 24 - (b_column_size <= 1 and b_columns == 1 ? 6 : 0)), "cpu");
 			}
 			if (not single_graph)
 				graph_lower = Draw::Graph{x + width - b_width - 3, graph_low_height, "cpu", cpu.cpu_percent.at(graph_lo_field), graph_symbol, Config::getB("cpu_invert_lower"), true};
@@ -563,8 +571,17 @@ namespace Cpu {
 
 			if (show_gpu) {
 				gpu_temp = Draw::Graph{ 5, 1, "temp", cpu.gpu_temp, graph_symbol, false, false, 90, -23 };
+				extra_gpu_temps.clear();
+				for (int i = 0; i < extra_gpus; i++)
+					extra_gpu_temps.emplace_back(5, 1, "temp", cpu.extra_gpu_temp.at(i), graph_symbol, false, false, 90, -23);
+				string gpu_title = gpu_name;
+				if (extra_gpus > 0) {
+					gpu_title = s_replace(gpu_title, "GeForce ", "");
+					for (int i = 0; i < extra_gpus; i++)
+						gpu_title += " + " + s_replace(cpu.extra_gpu_names.at(i), "GeForce ", "");
+				}
 				out += Mv::to(b_y + b_height - 1, b_x + 3) + Fx::ub + Theme::c("div_line") + Symbols::h_line * (b_width - 14) + Mv::l(b_width - 13)
-					+ Symbols::title_left_down + Fx::b + Theme::c("title") + uresize(gpu_name, b_width - 15) + Fx::ub + Theme::c("div_line") + Symbols::title_right_down;
+					+ Symbols::title_left_down + Fx::b + Theme::c("title") + uresize(gpu_title, b_width - 15) + Fx::ub + Theme::c("div_line") + Symbols::title_right_down;
 			}
 		}
 
@@ -680,13 +697,15 @@ namespace Cpu {
 			for (const auto& val : cpu.load_avg) {
 				lavg += string(sep, ' ') + (lavg_pre.size() < 3 ? to_string((int)round(val)) : to_string(val).substr(0, 4));
 			}
-			out += Mv::to(b_y + b_height - 2 - (show_gpu ? 1 : 0), b_x + cx + 1) + Theme::c("main_fg") + lavg_pre + lavg;
+			out += Mv::to(b_y + b_height - 2 - gpu_rows, b_x + cx + 1) + Theme::c("main_fg") + lavg_pre + lavg;
 			cy++;
 		}
 
-		//? Gpu Stats
-		if (show_gpu and cy < b_height - 2 and cc <= b_columns) {
-			out += Mv::to(b_y + b_height - 2, b_x + 1) + Theme::c("main_fg") + Fx::b + "GPU " + gpu_meter(cpu.cpu_percent.at("gpu").back())
+		//? Gpu Stats, first row is the selected gpu, then one row per extra gpu
+		const int core_rows = min((int)ceil((double)Shared::coreCount / b_columns), b_height - 3);
+		const int gpu_first_row = b_height - 1 - gpu_rows; //? relative to b_y
+		if (show_gpu and gpu_first_row > core_rows + 1 and cy < b_height - 2 and cc <= b_columns) {
+			out += Mv::to(b_y + gpu_first_row, b_x + 1) + Theme::c("main_fg") + Fx::b + "GPU " + gpu_meter(cpu.cpu_percent.at("gpu").back())
 				+ Theme::g("cpu").at(clamp(cpu.cpu_percent.at("gpu").back(), 0ll, 100ll)) + rjust(to_string(cpu.cpu_percent.at("gpu").back()), 4) + Theme::c("main_fg") + '%';
 			
 			const auto& temp_color = Theme::g("temp").at(clamp(cpu.gpu_temp.back(), 0ll, 100ll));
@@ -696,6 +715,22 @@ namespace Cpu {
 			}
 			out += temp_color + rjust(to_string(temp), 4) + Theme::c("main_fg") + unit;
 			
+		}
+		for (int i = 0; i < extra_gpus; i++) {
+			if (gpu_first_row + 1 + i > b_height - 2) break;
+			if (gpu_first_row + 1 + i <= core_rows + 1) continue;
+			const auto& usage = cpu.extra_gpu_usage.at(i);
+			const auto& temps = cpu.extra_gpu_temp.at(i);
+			if (usage.empty() or temps.empty()) continue;
+			out += Mv::to(b_y + gpu_first_row + 1 + i, b_x + 1) + Theme::c("main_fg") + Fx::b + "GPU" + to_string(i + 2) + ' ' + Fx::ub
+				+ extra_gpu_meters.at(i)(usage.back())
+				+ Theme::g("cpu").at(clamp(usage.back(), 0ll, 100ll)) + rjust(to_string(usage.back()), 4) + Theme::c("main_fg") + '%';
+			const auto& temp_color = Theme::g("temp").at(clamp(temps.back(), 0ll, 100ll));
+			const auto [temp, unit] = celsius_to(temps.back(), temp_scale);
+			if ((b_column_size > 1 or b_columns > 1)) {
+				out += ' ' + Theme::c("inactive_fg") + graph_bg * 5 + Mv::l(5) + extra_gpu_temps.at(i)(temps, data_same or redraw);
+			}
+			out += temp_color + rjust(to_string(temp), 4) + Theme::c("main_fg") + unit;
 		}
 
 		//? Cpu clock
@@ -771,6 +806,14 @@ namespace Mem {
 					mem_graphs["gpu_used"] = Draw::Graph{ mem_meter, graph_height, "cpu", mem.percent.at("gpu_used"), graph_symbol };
 				else
 					mem_meters["gpu_used"] = Draw::Meter{ mem_meter, "cpu" };
+				for (int i = 0; i < mem.extra_gpus; i++) {
+					const string name = "gpu" + to_string(i + 2) + "_used";
+					if (not mem.percent.contains(name)) continue;
+					if (use_graphs)
+						mem_graphs[name] = Draw::Graph{ mem_meter, graph_height, "cpu", mem.percent.at(name), graph_symbol };
+					else
+						mem_meters[name] = Draw::Meter{ mem_meter, "cpu" };
+				}
 			}
 
 			if (show_swap and has_swap) {
@@ -847,7 +890,14 @@ namespace Mem {
 
 		out += Mv::to(y + 1, x + 2) + Theme::c("title") + Fx::b + "Total:" + rjust(floating_humanizer(Mem::totalMem), mem_width - 9) + Fx::ub + Theme::c("main_fg");
 		vector<string> comb_names = {"used", "available", "cached", "commit"};
-		if (show_gpu) comb_names.insert(comb_names.end(), { "gpu_used" });
+		if (show_gpu) {
+			comb_names.insert(comb_names.end(), { "gpu_used" });
+			for (int i = 0; i < mem.extra_gpus; i++) {
+				const string name = "gpu" + to_string(i + 2) + "_used";
+				if (mem.percent.contains(name) and not mem.percent.at(name).empty() and (mem_graphs.contains(name) or mem_meters.contains(name)))
+					comb_names.push_back(name);
+			}
+		}
 		if (show_swap and has_swap) comb_names.insert(comb_names.end(), { "page_used" });
 		for (const auto& name : comb_names) {
 			if (cy > height - 4) break;
@@ -863,14 +913,17 @@ namespace Mem {
 				cy += 1;
 				title = "Used";
 			}
-			else if (name == "gpu_used") {
+			else if (name.starts_with("gpu") and name.ends_with("_used")) {
 				if (cy > height - 5) break;
 				if (cy > 0 and height - cy > 6) {
 					if (graph_height > 0) out += Mv::to(y + 1 + cy, x + 1 + cx) + divider;
 					cy += 1;
 				}
-				out += Mv::to(y + 1 + cy, x + 1 + cx) + Theme::c("title") + Fx::b + "GPU" + (cpu_gpu ? " Shared" : "") + ":"
-					+ rjust(floating_humanizer(mem.stats.at("gpu_total")), mem_width - 7 - (cpu_gpu ? 7 : 0)) + Theme::c("main_fg") + Fx::ub;
+				const string prefix = name.substr(0, name.size() - 5);
+				const bool shared = (name == "gpu_used" and cpu_gpu);
+				const string label = (name == "gpu_used" ? "GPU"s : "GPU" + prefix.substr(3)) + (shared ? " Shared" : "") + ":";
+				out += Mv::to(y + 1 + cy, x + 1 + cx) + Theme::c("title") + Fx::b + label
+					+ rjust(floating_humanizer(mem.stats.at(prefix + "_total")), max(0, mem_width - 3 - (int)label.size())) + Theme::c("main_fg") + Fx::ub;
 				cy += 1;
 				title = "Used";
 			}
@@ -1656,12 +1709,14 @@ namespace Draw {
 		if (Cpu::shown) {
 			using namespace Cpu;
 			const bool show_gpu = (Config::getB("show_gpu") and has_gpu);
+			extra_gpu_rows = (show_gpu ? Cpu::extra_gpu_count() : 0);
+			const int gpu_rows = (show_gpu ? 1 + extra_gpu_rows : 0);
 			width = round((double)Term::width * (Proc::shown and not cpu_wide ? width_p : 100) / 100);
 			height = max(8, (int)ceil((double)Term::height * (trim(boxes) == "cpu" ? 100 : height_p) / 100));
 			x = 1;
 			y = cpu_bottom ? Term::height - height + 1 : 1;
 
-			b_columns = max(1, (int)ceil((double)(Shared::coreCount + 1) / (height - 5 - (show_gpu ? 1 : 0))));
+			b_columns = max(1, (int)ceil((double)(Shared::coreCount + 1) / max(1, height - 5 - gpu_rows)));
 			if (b_columns * 33 < width - (width / 3)) {
 				b_column_size = 2;
 				b_width = 33 * b_columns - (b_columns - 1);
@@ -1679,7 +1734,7 @@ namespace Draw {
 			}
 
 			if (b_column_size == 0) b_width = 8 * b_columns + 1;
-			b_height = min(height - 2, (int)ceil((double)Shared::coreCount / b_columns) + 4 + (show_gpu ? 1 : 0));
+			b_height = min(height - 2, (int)ceil((double)Shared::coreCount / b_columns) + 4 + gpu_rows);
 
 			b_x = x + width - b_width - 1;
 			b_y = y + ceil((double)(height - 2) / 2) - ceil((double)b_height / 2) + 1;
@@ -1696,7 +1751,8 @@ namespace Draw {
 			using namespace Mem;
 			auto& show_disks = Config::getB("show_disks");
 			auto& mem_graphs = Config::getB("mem_graphs");
-			const bool has_gpu = (Cpu::has_gpu and Config::getB("show_gpu"));
+			const bool show_gpu = (Cpu::has_gpu and Config::getB("show_gpu"));
+			const int has_gpu = (show_gpu ? 1 + Cpu::extra_gpu_count() : 0); //? number of gpu memory items
 
 			width = round((double)Term::width * (Proc::shown ? width_p : 100) / 100);
 			height = ceil((double)Term::height * (100 - Cpu::height_p * Cpu::shown - Net::height_p * Net::shown) / 100) + 1;

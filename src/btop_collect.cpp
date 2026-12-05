@@ -25,6 +25,7 @@ tab-size = 4
 #include <locale>
 #include <codecvt>
 #include <semaphore>
+#include <unordered_set>
 #include <iostream>
 
 #define _WIN32_DCOM
@@ -40,7 +41,7 @@ tab-size = 4
 #pragma comment( lib, "ntdll.lib" )
 #include <Pdh.h>
 #pragma comment( lib, "Pdh.lib" )
-#include <atlstr.h>
+// atlstr.h removed (ATL not required)
 #include <tlhelp32.h>
 #include <Psapi.h>
 #pragma comment( lib, "Psapi.lib")
@@ -397,6 +398,8 @@ namespace Cpu {
 						}
 						//? Cpu core and package temp
 						else if (linevec.at(1) == "Temperature") {
+							//? Without the ring0 driver CPU temps are reported as 0, treat those as missing
+							if (std::stoi(linevec.at(2)) <= 0) continue;
 							if (linevec.front().starts_with("CPU Core #") and not linevec.front().contains("TjMax")) {
 								cpu_temps.push_back(std::stoi(linevec.at(2)));
 							}
@@ -414,12 +417,13 @@ namespace Cpu {
 					}
 				}
 				catch (const std::exception& e) {
-					Logger::error("Error during Libre Hardware Monitor parsing: "s + e.what());
-					has_gpu = false;
-					got_sensors = false;
-					has_OHMR = false;
-					Global::resized = true;
-					return;
+					//? A single unreadable sensor (e.g. empty CPU values when the ring0 driver is blocked)
+					//? should not disable all monitoring: skip the line and log each sensor only once.
+					static std::unordered_set<string> logged_bad_sensors;
+					const string key = linevec.front() + '/' + linevec.at(1);
+					if (logged_bad_sensors.insert(key).second)
+						Logger::warning("Libre Hardware Monitor: skipping unreadable sensor \"" + key + "\" (value \"" + linevec.at(2) + "\"): " + e.what());
+					continue;
 				}
 			}
 
@@ -1047,6 +1051,36 @@ namespace Cpu {
 	tuple<int, long, string> current_bat;
 	string current_gpu = "";
 
+	string short_gpu_name(string name) {
+		for (const auto& s : { "NVIDIA", "Nvidia", "AMD", "Amd", "Intel", "(R)", "(TM)"}) {
+			name = s_replace(name, s, "");
+		}
+		return trim(name);
+	}
+
+	//* Key in OHMRrawStats.GPUS of the GPU shown first (selected_gpu, or first detected for "Auto")
+	string primary_gpu_key() {
+		if (current_gpu != "Auto" and OHMRrawStats.GPUS.contains(current_gpu)) return current_gpu;
+		return Config::available_gpus.size() > 1 ? Config::available_gpus.at(1) : "";
+	}
+
+	//* Keys of all other detected GPUs, in detection order. Needs OHMRmutex held.
+	vector<string> extra_gpu_keys() {
+		vector<string> keys;
+		if (not has_gpu or not Config::getB("show_all_gpus")) return keys;
+		const string primary = primary_gpu_key();
+		for (size_t i = 1; i < Config::available_gpus.size(); i++) {
+			const auto& g = Config::available_gpus.at(i);
+			if (g != primary and OHMRrawStats.GPUS.contains(g) and rng::find(keys, g) == keys.end()) keys.push_back(g);
+		}
+		return keys;
+	}
+
+	int extra_gpu_count() {
+		if (not has_gpu or not Config::getB("show_all_gpus")) return 0;
+		return max(0, (int)Config::available_gpus.size() - 2);
+	}
+
 	const array<string, 6> time_names = { "kernel", "user", "dpc", "interrupt", "idle" };
 
 	unordered_flat_map<string, long long> cpu_old = {
@@ -1110,7 +1144,7 @@ namespace Cpu {
 			wchar_t cpuName[255];
 			DWORD BufSize = sizeof(cpuName);
 			if (RegQueryValueEx(hKey, L"ProcessorNameString", NULL, NULL, (LPBYTE)cpuName, &BufSize) == ERROR_SUCCESS) {
-				name = string(CW2A(cpuName));
+				name = string((const char*)_bstr_t(cpuName));
 			}
 		}
 
@@ -1212,6 +1246,8 @@ namespace Cpu {
 			}
 			else if (hz > 0)
 				cpuHz = to_string((int)round(hz)) + " MHz";
+			else
+				cpuHz = get_cpuHz();
 
 			if (got_sensors) {
 				current_cpu.temp.at(0).push_back(OHMRrawStats.CPU.at(0));
@@ -1254,6 +1290,33 @@ namespace Cpu {
 				if (cpu.gpu_temp.size() > 40) cpu.gpu_temp.pop_front();
 				cpu.cpu_percent.at("gpu").push_back(gpu.usage);
 				while (cmp_greater(cpu.cpu_percent.at("gpu").size(), width * 2)) cpu.cpu_percent.at("gpu").pop_front();
+
+				//? Extra GPUs
+				static vector<string> old_extra_keys;
+				const auto extra_keys = extra_gpu_keys();
+				if (extra_keys != old_extra_keys or cpu.extra_gpu_usage.size() != extra_keys.size()) {
+					old_extra_keys = extra_keys;
+					cpu.extra_gpu_names.clear();
+					for (const auto& k : extra_keys) cpu.extra_gpu_names.push_back(short_gpu_name(k));
+					cpu.extra_gpu_clocks.assign(extra_keys.size(), "");
+					cpu.extra_gpu_usage.assign(extra_keys.size(), {});
+					cpu.extra_gpu_temp.assign(extra_keys.size(), {});
+					Cpu::redraw = true;
+				}
+				for (size_t i = 0; i < extra_keys.size(); i++) {
+					const auto& g = OHMRrawStats.GPUS.at(extra_keys.at(i));
+					cpu.extra_gpu_clocks.at(i) = g.clock_mhz;
+					cpu.extra_gpu_temp.at(i).push_back(g.temp);
+					if (cpu.extra_gpu_temp.at(i).size() > 40) cpu.extra_gpu_temp.at(i).pop_front();
+					cpu.extra_gpu_usage.at(i).push_back(g.usage);
+					while (cmp_greater(cpu.extra_gpu_usage.at(i).size(), width * 2)) cpu.extra_gpu_usage.at(i).pop_front();
+				}
+			}
+			else if (not cpu.extra_gpu_names.empty()) {
+				cpu.extra_gpu_names.clear();
+				cpu.extra_gpu_clocks.clear();
+				cpu.extra_gpu_usage.clear();
+				cpu.extra_gpu_temp.clear();
 			}
 		}
 		else {
@@ -1396,6 +1459,45 @@ namespace Mem {
 				mem.percent.at(name).push_back(round((double)mem.stats.at(name) * 100 / mem.stats.at("gpu_total")));
 				while (cmp_greater(mem.percent.at(name).size(), width * 2)) mem.percent.at(name).pop_front();
 			}
+
+			//? Extra GPUs, stored as "gpu2_used", "gpu3_used", ... in detection order
+			static vector<string> old_extra_keys;
+			const auto extra_keys = Cpu::extra_gpu_keys();
+			if (extra_keys != old_extra_keys or mem.extra_gpus != (int)extra_keys.size()) {
+				old_extra_keys = extra_keys;
+				for (int i = 0; i < mem.extra_gpus; i++) {
+					const string prefix = "gpu" + to_string(i + 2);
+					for (const auto& suffix : { "_total", "_used", "_free" }) mem.stats.erase(prefix + suffix);
+					for (const auto& suffix : { "_used", "_free" }) mem.percent.erase(prefix + suffix);
+				}
+				mem.extra_gpus = extra_keys.size();
+				redraw = true;
+			}
+			for (size_t i = 0; i < extra_keys.size(); i++) {
+				const auto& g = Cpu::OHMRrawStats.GPUS.at(extra_keys.at(i));
+				const string prefix = "gpu" + to_string(i + 2);
+				//? Compute into locals first, inserting into the flat map can invalidate references
+				uint64_t total = mem.stats.contains(prefix + "_total") ? mem.stats.at(prefix + "_total") : 0;
+				if (g.mem_total > 0) total = g.mem_total;
+				else if (total < g.mem_used) total = g.mem_used;
+				mem.stats[prefix + "_total"] = total;
+				mem.stats[prefix + "_used"] = g.mem_used;
+				mem.stats[prefix + "_free"] = total - min(total, g.mem_used);
+				for (const auto& suffix : { "_used", "_free" }) {
+					auto& perc = mem.percent[prefix + suffix];
+					perc.push_back(round((double)mem.stats.at(prefix + suffix) * 100 / max((uint64_t)1, total)));
+					while (cmp_greater(perc.size(), width * 2)) perc.pop_front();
+				}
+			}
+		}
+		else if (mem.extra_gpus > 0) {
+			for (int i = 0; i < mem.extra_gpus; i++) {
+				const string prefix = "gpu" + to_string(i + 2);
+				for (const auto& suffix : { "_total", "_used", "_free" }) mem.stats.erase(prefix + suffix);
+				for (const auto& suffix : { "_used", "_free" }) mem.percent.erase(prefix + suffix);
+			}
+			mem.extra_gpus = 0;
+			redraw = true;
 		}
 
 		MEMORYSTATUSEX memstat;

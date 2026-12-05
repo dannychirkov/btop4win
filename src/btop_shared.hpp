@@ -88,6 +88,9 @@ namespace Cpu {
 	extern string gpu_clock;
 	extern bool has_gpu;
 	extern atomic<uint64_t> smiTimer;
+
+	//* Number of extra GPU rows to reserve (0 unless "show_all_gpus" and more than one GPU detected)
+	int extra_gpu_count();
 	extern atomic<uint64_t> OHMRTimer;
 
 	struct GpuRaw {
@@ -118,6 +121,11 @@ namespace Cpu {
 		vector<deque<long long>> core_percent;
 		vector<deque<long long>> temp;
 		deque<long long> gpu_temp;
+		//? Extra GPUs shown when "show_all_gpus" is enabled (everything except the selected/primary GPU)
+		vector<string> extra_gpu_names;
+		vector<string> extra_gpu_clocks;
+		vector<deque<long long>> extra_gpu_usage;
+		vector<deque<long long>> extra_gpu_temp;
 		long long temp_max = 100;
 		array<float, 3> load_avg;
 	};
@@ -159,6 +167,7 @@ namespace Mem {
 		unordered_flat_map<string, disk_info> disks;
 		vector<string> disks_order;
 		bool pagevirt = false;
+		int extra_gpus = 0; //? Number of extra GPUs stored as "gpu2_*", "gpu3_*", ... in stats/percent
 	};
 
 	//* Collect mem & disks stats
