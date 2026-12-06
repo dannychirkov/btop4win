@@ -16,11 +16,11 @@
 > GPU data comes from Libre Hardware Monitor, so it is not vendor specific (NVIDIA / AMD / Intel, any number of cards). It has been tested with two NVIDIA cards.
 >
 > * **CPU box:** one usage meter + temperature line per GPU (`GPU`, `GPU2`, `GPU3`, ...), and the box title lists every card.
-> * **CPU graph:** with `cpu_graph_lower = "gpu"` the lower graph is split into one stacked graph per GPU on the same time axis, with a `gpu ▲▼ gpu2` divider when there is room.
+> * **CPU graph:** with `cpu_graph_lower = "gpu"` the CPU graph stays on top and the lower half is split side by side into one graph per GPU (`gpu` | `gpu2` | ...), separated by vertical lines.
 > * **Mem box:** a VRAM meter/graph per GPU.
 > * New option `show_all_gpus` (default `True`). The `selected_gpu` card is shown first; set the option to `False` for the original single-GPU behaviour.
 > * Robustness: a sensor that LHM reports with an empty or zero value (for example CPU temperatures when the ring0 driver is blocked) is skipped and logged once, instead of turning off all sensor monitoring.
-> * Builds without ATL (`atlstr.h` is no longer needed).
+> * Builds without ATL (`atlstr.h` is no longer needed). For GPU support build the `Release-LHM` configuration with the `external` folder from [LHM-CppExport](https://github.com/aristocratos/LHM-CppExport/releases) (see Compilation below).
 
 ## Index
 

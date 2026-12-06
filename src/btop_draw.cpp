@@ -490,7 +490,8 @@ namespace Cpu {
 	int extra_gpu_rows = 0;
 	//? Lower cpu graph split into one graph per gpu when cpu_graph_lower is "gpu" and several gpus are shown
 	vector<Draw::Graph> gpu_split_graphs;
-	vector<int> gpu_split_y;
+	vector<int> gpu_split_x;
+	vector<std::pair<int, int>> gpu_split_labels; //? x and width of each gpu column
 	vector<Draw::Graph> core_graphs;
 	vector<Draw::Graph> temp_graphs;
 
@@ -550,30 +551,30 @@ namespace Cpu {
 			if (not single_graph)
 				graph_lower = Draw::Graph{x + width - b_width - 3, graph_low_height, "cpu", cpu.cpu_percent.at(graph_lo_field), graph_symbol, Config::getB("cpu_invert_lower"), true};
 
-			//? Split the lower gpu graph into one stacked graph per gpu (same time axis), divided by a labeled line if there is room
+			//? Split the lower gpu graph side by side into one graph per gpu (same height and time scale), separated by vertical lines
 			gpu_split_graphs.clear();
-			gpu_split_y.clear();
+			gpu_split_x.clear();
+			gpu_split_labels.clear();
 			const int split_count = 1 + extra_gpus;
-			const int low_y = y + graph_up_height + 1 + (mid_line ? 1 : 0);
-			if (not single_graph and graph_lo_field == "gpu" and extra_gpus > 0 and graph_low_height >= split_count) {
-				const bool dividers = (graph_low_height >= split_count * 2 - 1);
-				const int avail = graph_low_height - (dividers ? split_count - 1 : 0);
-				const int graph_w = x + width - b_width - 3;
-				int cur_y = low_y;
+			const int graph_w = x + width - b_width - 3;
+			const int avail_w = graph_w - (split_count - 1);
+			if (not single_graph and mid_line and graph_lo_field == "gpu" and extra_gpus > 0 and avail_w / split_count >= 12) {
+				const int low_y = y + graph_up_height + 2;
+				int cur_x = x + 1;
 				for (int i = 0; i < split_count; i++) {
-					const int h = avail / split_count + (i < avail % split_count ? 1 : 0);
+					const int w = avail_w / split_count + (i < avail_w % split_count ? 1 : 0);
 					const auto& data = (i == 0 ? cpu.cpu_percent.at("gpu") : cpu.extra_gpu_usage.at(i - 1));
-					gpu_split_graphs.emplace_back(graph_w, h, "cpu", data, graph_symbol, Config::getB("cpu_invert_lower"), true);
-					gpu_split_y.push_back(cur_y);
-					cur_y += h;
-					if (dividers and i < split_count - 1) {
-						const string up_name = (i == 0 ? "gpu"s : "gpu" + to_string(i + 1));
-						const string lo_name = "gpu" + to_string(i + 2);
-						out += Mv::to(cur_y, x) + Fx::ub + Theme::c("cpu_box") + Symbols::div_left + Theme::c("div_line")
-							+ Symbols::h_line * (width - b_width - 2) + Symbols::div_right
-							+ Mv::to(cur_y, x + ((width - b_width) / 2) - ((up_name.size() + lo_name.size()) / 2) - 4)
-							+ Theme::c("main_fg") + up_name + Mv::r(1) + "▲▼" + Mv::r(1) + lo_name;
-						cur_y++;
+					gpu_split_graphs.emplace_back(w, graph_low_height, "cpu", data, graph_symbol, Config::getB("cpu_invert_lower"), true);
+					gpu_split_x.push_back(cur_x);
+					gpu_split_labels.push_back({cur_x, w});
+					cur_x += w;
+					if (i < split_count - 1) {
+						//? Vertical divider from the mid line down to the bottom border
+						out += Mv::to(low_y - 1, cur_x) + Fx::ub + Theme::c("div_line") + "┬";
+						for (int r = 0; r < graph_low_height; r++)
+							out += Mv::to(low_y + r, cur_x) + Theme::c("div_line") + Symbols::v_line;
+						out += Mv::to(low_y + graph_low_height, cur_x) + Theme::c("cpu_box") + "┴";
+						cur_x++;
 					}
 				}
 			}
@@ -581,9 +582,21 @@ namespace Cpu {
 			if (mid_line) {
 				auto upper_text = (graph_up_field == "total" and graph_lo_field == "gpu" ? "cpu"s : graph_up_field);
 				out += Mv::to(y + graph_up_height + 1, x) + Fx::ub + Theme::c("cpu_box") + Symbols::div_left + Theme::c("div_line")
-					+ Symbols::h_line * (width - b_width - 2) + Symbols::div_right
-					+ Mv::to(y + graph_up_height + 1, x + ((width - b_width) / 2) - ((upper_text.size() + graph_lo_field.size()) / 2) - 4)
-					+ Theme::c("main_fg") + upper_text + Mv::r(1) + "▲▼" + Mv::r(1) + graph_lo_field;
+					+ Symbols::h_line * (width - b_width - 2) + Symbols::div_right;
+				if (gpu_split_labels.empty()) {
+					out += Mv::to(y + graph_up_height + 1, x + ((width - b_width) / 2) - ((upper_text.size() + graph_lo_field.size()) / 2) - 4)
+						+ Theme::c("main_fg") + upper_text + Mv::r(1) + "▲▼" + Mv::r(1) + graph_lo_field;
+				}
+				else {
+					for (size_t i = 0; i < gpu_split_labels.size(); i++) {
+						const auto& [col_x, col_w] = gpu_split_labels.at(i);
+						const string label = (i == 0 ? upper_text + " ▲▼ gpu" : "▼ gpu" + to_string(i + 1));
+						out += Mv::to(y + graph_up_height + 1, col_x + max(0, (col_w - (int)ulen(label)) / 2)) + Theme::c("main_fg") + label;
+					}
+					//? Redraw the junctions overwritten by the horizontal line
+					for (size_t i = 1; i < gpu_split_labels.size(); i++)
+						out += Mv::to(y + graph_up_height + 1, gpu_split_labels.at(i).first - 1) + Theme::c("div_line") + "┬";
+				}
 			}
 			if (b_column_size > 0 or extra_width > 0) {
 				core_graphs.clear();
@@ -665,7 +678,7 @@ namespace Cpu {
 				if (i > 0 and i - 1 >= cpu.extra_gpu_usage.size()) break;
 				const auto& data = (i == 0 ? cpu.cpu_percent.at("gpu") : cpu.extra_gpu_usage.at(i - 1));
 				if (data.empty()) continue;
-				out += Mv::to(gpu_split_y.at(i), x + 1) + gpu_split_graphs.at(i)(data, (data_same or redraw));
+				out += Mv::to(y + graph_up_height + 2, gpu_split_x.at(i)) + gpu_split_graphs.at(i)(data, (data_same or redraw));
 			}
 		}
 		else if (not single_graph)
